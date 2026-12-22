@@ -1,5 +1,9 @@
+mod jira;
+
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst},
         mpsc, Mutex,
@@ -8,9 +12,11 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{
+    ipc,
     menu::{CheckMenuItem, Menu, MenuItem, Submenu},
     tray::TrayIconBuilder,
-    AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow, Wry,
+    webview::NewWindowResponse,
+    AppHandle, Emitter, Manager, PhysicalPosition, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry,
 };
 
 // Clickable areas (x, y, width, height in CSS px from the window's top-left): the cat and its open bubble.
@@ -467,6 +473,134 @@ fn wav_bytes(samples: &[i16]) -> Vec<u8> {
     b
 }
 
+// The PDFs being edited, by window: an editor (src/pdf.ts) can read and write the file it was opened for, no other.
+#[derive(Default)]
+struct Pdfs(Mutex<HashMap<String, PathBuf>>);
+
+impl Pdfs {
+    fn of(&self, window: &WebviewWindow) -> Result<PathBuf, String> {
+        self.0.lock().unwrap().get(window.label()).cloned().ok_or("no PDF belongs to this window".into())
+    }
+}
+
+#[tauri::command]
+async fn read_pdf(window: WebviewWindow, pdfs: tauri::State<'_, Pdfs>) -> Result<ipc::Response, String> {
+    std::fs::read(pdfs.of(&window)?).map(ipc::Response::new).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn save_pdf(window: WebviewWindow, pdfs: tauri::State<'_, Pdfs>, request: ipc::Request<'_>) -> Result<(), String> {
+    let ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("no PDF to save".into()) };
+    replace_file(&pdfs.of(&window)?, bytes).map_err(|e| e.to_string())
+}
+
+// Written to one side and then swapped in, so a failure halfway leaves the file as it was. ReplaceFileW rather than
+// a rename: the file keeps its permissions and attributes.
+fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".saving");
+    let temp = PathBuf::from(temp);
+    let swap = || {
+        #[cfg(windows)]
+        if path.exists() {
+            use windows::{core::{HSTRING, PCWSTR}, Win32::Storage::FileSystem::{ReplaceFileW, REPLACE_FILE_FLAGS}};
+            return unsafe { ReplaceFileW(&HSTRING::from(path), &HSTRING::from(&*temp), PCWSTR::null(), REPLACE_FILE_FLAGS(0), None, None) }
+                .map_err(std::io::Error::from);
+        }
+        std::fs::rename(&temp, path)
+    };
+    std::fs::write(&temp, bytes).and_then(|_| swap()).inspect_err(|_| drop(std::fs::remove_file(&temp)))
+}
+
+// A window for editing this PDF, or the one that's already open for it. It shares the pet's browser, so its
+// WebView2 flags must match.
+fn open_pdf(app: &AppHandle, path: PathBuf) -> tauri::Result<()> {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let pdfs = app.state::<Pdfs>();
+    let open = pdfs.0.lock().unwrap().iter().find_map(|(label, p)| app.get_webview_window(label).filter(|_| *p == path));
+    if let Some(window) = open {
+        return window.set_focus();
+    }
+    let label = format!("pdf-{}", COUNT.fetch_add(1, SeqCst));
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    pdfs.0.lock().unwrap().insert(label.clone(), path);
+    let flags = app.config().app.windows[0].additional_browser_args.clone().unwrap_or_default();
+    let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App("pdf.html".into()))
+        .title(name)
+        .inner_size(1100.0, 820.0)
+        .center()
+        .disable_drag_drop_handler() // so the page itself gets drops (pages being reordered, more PDFs)
+        .additional_browser_args(&flags)
+        .on_new_window(|url, _| {
+            open_link(url);
+            NewWindowResponse::Deny
+        })
+        .build()?;
+    window.set_focus()?; // after a drop, the window it was dragged from still has the focus
+    open_posted_pdfs(&window)
+}
+
+// Opens the PDFs a page posts (src/pdfs.ts). WebView2 hands the files over with where they are, which the page
+// itself doesn't get to know.
+#[cfg(windows)]
+fn open_posted_pdfs(window: &WebviewWindow) -> tauri::Result<()> {
+    use webview2_com::{take_pwstr, Microsoft::Web::WebView2::Win32::*, WebMessageReceivedEventHandler};
+    use windows::core::{Interface, PWSTR};
+    let app = window.app_handle().clone();
+    window.with_webview(move |webview| {
+        let posted = WebMessageReceivedEventHandler::create(Box::new(move |_, args| unsafe {
+            let Some(args) = args else { return Ok(()) };
+            let Ok(files) = args.cast::<ICoreWebView2WebMessageReceivedEventArgs2>()?.AdditionalObjects() else { return Ok(()) };
+            let mut count = 0;
+            files.Count(&mut count)?;
+            for i in 0..count {
+                let mut path = PWSTR::null();
+                files.GetValueAtIndex(i)?.cast::<ICoreWebView2File>()?.Path(&mut path)?;
+                let (app, path) = (app.clone(), PathBuf::from(take_pwstr(path)));
+                if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
+                    // on a thread, as a window can't be made from inside this event
+                    thread::spawn(move || open_pdf(&app, path).map_err(|e| app.emit("say", format!("Couldn't open that PDF: {e}"))));
+                }
+            }
+            Ok(())
+        }));
+        let _ = unsafe { webview.controller().CoreWebView2().and_then(|core| core.add_WebMessageReceived(&posted, &mut 0)) };
+    })
+}
+
+#[cfg(not(windows))]
+fn open_posted_pdfs(_: &WebviewWindow) -> tauri::Result<()> {
+    Ok(())
+}
+
+// Opens a web page (a link in a PDF, a Jira ticket) in your browser.
+#[tauri::command]
+fn open_link(url: Url) {
+    #[cfg(windows)]
+    if matches!(url.scheme(), "https" | "http" | "mailto") {
+        use windows::{
+            core::{w, HSTRING},
+            Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+        };
+        unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(url.as_str()), None, None, SW_SHOWNORMAL) };
+    }
+}
+
+// Quit from the menu: open PDFs close first, asking about unsaved changes. If one is still open after half a
+// minute (you pressed Cancel), the pet stays.
+fn quit_app(app: AppHandle) {
+    thread::spawn(move || {
+        let pdfs = || app.webview_windows().into_values().filter(|w| w.label().starts_with("pdf-"));
+        pdfs().for_each(|w| drop(w.close()));
+        for _ in 0..150 {
+            if pdfs().next().is_none() {
+                return app.exit(0);
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+    });
+}
+
 // Milliseconds since the last keyboard or mouse input anywhere, for the stretch nudges.
 #[tauri::command]
 fn idle_ms() -> u32 {
@@ -745,8 +879,10 @@ pub fn run() {
         .manage(HitAreas::default())
         .manage(WalkId::default())
         .manage(Dictation::default())
+        .manage(Pdfs::default())
         .invoke_handler(tauri::generate_handler![
-            set_hit_areas, walk_to, halt, drag, pet_menu, set_game_mode, set_stay, dictate, idle_ms, play_meow
+            set_hit_areas, walk_to, halt, drag, pet_menu, set_game_mode, set_stay, dictate, idle_ms, play_meow, read_pdf, save_pdf, open_link,
+            jira::jira_tickets, jira::jira_connect, jira::jira_disconnect
         ])
         .setup(|app| {
             let toggle = MenuItem::with_id(app, "toggle", "Hide / show pet", true, None::<&str>)?;
@@ -797,7 +933,7 @@ pub fn run() {
                                 format!("Couldn't change the link to Claude: {e}")
                             }
                         };
-                        let _ = app.emit("claude-link", note);
+                        let _ = app.emit("say", note);
                     }
                     "toggle" => {
                         if let Some(win) = app.get_webview_window("main") {
@@ -810,10 +946,12 @@ pub fn run() {
                     "snooze" => {
                         let _ = app.emit("snooze", ());
                     }
-                    "quit" => app.exit(0),
+                    "quit" => quit_app(app.clone()),
                     _ => {}
                 })
                 .build(app)?;
+
+            open_posted_pdfs(&app.get_webview_window("main").unwrap())?;
 
             // The window is a transparent strip above the taskbar: let clicks through except over the hit areas.
             // Done here rather than in JS so the 10 Hz cursor check costs no IPC.
@@ -916,6 +1054,25 @@ mod tests {
         let heard = heard.into_inner().unwrap();
         // the 3 s pause after a finished sentence starts a new paragraph
         assert_eq!(heard.iter().map(|s| words(s)).collect::<Vec<_>>(), ["buy milk on the way home", "\ncall kevin about the meeting tomorrow"]);
+    }
+
+    #[test]
+    fn saving_swaps_the_file_or_leaves_it_alone() {
+        let dir = std::env::temp_dir().join(format!("taskbar-pet-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, names) = (dir.join("a b.pdf"), || std::fs::read_dir(&dir).unwrap().count());
+        super::replace_file(&file, b"new").unwrap(); // moved or deleted since it was opened: it's made again
+        super::replace_file(&file, b"newer").unwrap();
+        assert_eq!((std::fs::read(&file).unwrap(), names()), (b"newer".to_vec(), 1)); // nothing left beside it
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&file).unwrap(); // as a program that locks it
+            assert!(super::replace_file(&file, b"lost").is_err());
+            drop(held);
+            assert_eq!((std::fs::read(&file).unwrap(), names()), (b"newer".to_vec(), 1));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

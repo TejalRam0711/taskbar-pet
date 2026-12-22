@@ -26,14 +26,24 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] } # keeps Claude's settings file in its own order
 
 # Same version Tauri already pulls in: desktop speech recogniser (notes dictation), fullscreen detection (game
-# mode), last-input time (stretch nudges).
+# mode), last-input time (stretch nudges), web requests and the credential store (Jira).
 [target.'cfg(windows)'.dependencies]
+webview2-com = "0.39" # where a dropped PDF is; also Tauri's own version
 windows = { version = "0.62", features = [
+  "Foundation",
+  "Foundation_Collections",
+  "Security_Credentials",
+  "Security_Cryptography",
+  "Storage_Streams",
+  "Web_Http",
+  "Web_Http_Filters",
+  "Web_Http_Headers",
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
   "Win32_Media_Audio",
   "Win32_Media_Speech",
   "Win32_Security",
+  "Win32_Storage_FileSystem",
   "Win32_System_Com",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_JobObjects",

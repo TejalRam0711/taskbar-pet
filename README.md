@@ -25,8 +25,19 @@ It reads `Documents/Pet/pet-tasks.json` (format: `pet-tasks.example.json`).
 - Focus: a 25 or 50 min session; the cat works at its desk (a countdown chip sits beside it), then naps through
   a 5 or 10 min break. Notifications at the end of each part; a session survives a restart.
 - Drop to save: drag text or a link over the cat and it gets up on tiptoe, grabbing at it; drop it and the cat
-  hugs it to its chest, and it becomes a note. Files are saved by name only
-  (web views don't get file paths).
+  hugs it to its chest, and it becomes a note. Files other than PDFs are saved by name only.
+- PDFs: drop one on the cat and it opens in an editor window: add text, highlight, draw, sign, add images and
+  comments, fill in forms, and delete, move, export or merge pages (the button at the top left). It can't rewrite
+  text that's already in the PDF. Save (or Ctrl+S) writes to the file you dropped, in one go, so a failed save
+  leaves it as it was; closing with unsaved changes asks first. The editor is Mozilla's pdf.js viewer (Apache-2.0),
+  fetched once with `powershell -ExecutionPolicy Bypass -File .\scripts\get-pdfjs.ps1` (checksum verified) and built
+  into the pet; nothing leaves the laptop, and scripts inside a PDF don't run. An editor window can only read and
+  write its own file. It uses more memory only while it's open.
+- Jira: a tab with the open tickets assigned to you and their status, in progress first; click one to open it in the
+  browser. Read-only. Connect with your Jira address, email and an API token (Get a token opens Atlassian's page; a
+  token with scopes needs only `read:jira-work`). The login is kept in Windows' credential store (Credential
+  Manager › Web Credentials) and only sent to Atlassian; tickets are never saved to disk. It asks Jira when you look
+  at the tab (at most every 2 minutes) or press Refresh, never in the background. Disconnect forgets the login.
 - Stretch nudges: after an hour of use with no 5-minute break, the cat sits up and suggests a stretch, water or
   resting your eyes. Not during a focus session; held until a game ends.
 - Game mode: hides while anything is fullscreen on the main screen (games, presentations, F11 video), then comes
@@ -47,7 +58,7 @@ It reads `Documents/Pet/pet-tasks.json` (format: `pet-tasks.example.json`).
   the pet, or Claude Code will keep trying to run it.
 - Menu (right-click the pet, or the tray icon, which Windows 11 tucks under the ^ at first): Pet (Black cat,
   Orange cat, Tabby cat, Bunny, Ink cat, Doodle cat, LCD pet; remembered), hide/show, snooze 1 hour, stay where I put it, game mode, Link to
-  Claude, quit.
+  Claude, quit (which closes open PDFs first, asking about unsaved changes).
   Every pet uses the same skeleton and animations; a skin in `src/skins.ts` only changes shapes and markings,
   and its colours are a `.skin-<id>` block in `src/styles.css`. The bunny hops instead of walking. The ink cat is
   sumi-e style (brush-rough edges from an SVG filter, bare paper for its chest, a red seal); the doodle cat is
@@ -71,11 +82,12 @@ It reads `Documents/Pet/pet-tasks.json` (format: `pet-tasks.example.json`).
 
 ```
 npm install
+powershell -ExecutionPolicy Bypass -File .\scripts\get-pdfjs.ps1  # the PDF editor, once, before building
 npm run tauri dev                  # dev, with reload
 npm run tauri build -- --no-bundle # release exe in src-tauri/target/release
 powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1  # copy it to %LOCALAPPDATA%\Programs\Taskbar Pet,
                                    # add "Taskbar Pet" to the Start menu and Startup, and start it
-npm test                           # due-date and stage logic
+npm test                           # the page's logic; cargo test in src-tauri for the rest
 ```
 
 Only one pet runs at a time: opening it again (Start menu) brings back the running one, even if hidden. To stop

@@ -6,7 +6,9 @@ import { bubbleText, defaultDue, renderList, renderNotes, speech } from './bubbl
 import { createCat, type Mover } from './cat';
 import { applySignal } from './claude';
 import { dueReminders, moodFor, newTask, relDay, shortDate, type Stage, type Task } from './due';
+import { jiraSpeech, renderTickets, type Board } from './jira';
 import { byUpdated, newNoteId, type Note } from './notes';
+import { hasPdf, isPdf, openPdfs } from './pdfs';
 import { addTask, loadNotes, saveNote, setStage, watchTasks } from './tasks';
 import { SKINS, type SkinId } from './skins';
 import { checkUse, clock, IDLE, startFocus, tick, type Focus, type Use } from './timers';
@@ -21,11 +23,13 @@ const win = getCurrentWindow();
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const catEl = $('cat'), bubble = $('bubble'), panel = $('panel'), say = $('say'), list = $('list');
 const addForm = $<HTMLFormElement>('add'), addTitle = $<HTMLInputElement>('add-title'), addDue = $<HTMLInputElement>('add-due');
-const tabTodo = $('tab-todo'), tabNotes = $('tab-notes'), tabFocus = $('tab-focus');
-const todoView = $('todo-view'), notesView = $('notes-view'), focusView = $('focus-view');
+const tabTodo = $('tab-todo'), tabNotes = $('tab-notes'), tabFocus = $('tab-focus'), tabJira = $('tab-jira');
+const todoView = $('todo-view'), notesView = $('notes-view'), focusView = $('focus-view'), jiraView = $('jira-view');
 const focusSay = $('focus-say'), focusClock = $('focus-clock'), focusStart = $('focus-start'), focusStop = $('focus-stop');
 const notes = $<HTMLTextAreaElement>('notes'), mic = $('mic'), notesStatus = $('notes-status'), micStatus = $('mic-status');
 const notesMenu = $('notes-menu'), notesList = $('notes-list'), notesEmpty = $('notes-empty'), noteEditor = $('note-editor');
+const jiraSay = $('jira-say'), jiraList = $('jira-list'), jiraBar = $('jira-bar'), jiraStatus = $('jira-status'), jiraLogin = $<HTMLFormElement>('jira-login');
+const jiraSite = $<HTMLInputElement>('jira-site'), jiraEmail = $<HTMLInputElement>('jira-email'), jiraToken = $<HTMLInputElement>('jira-token');
 
 let wa = { x: 0, y: 0, w: 0, h: 0 }; // primary screen's work area, physical px
 let scale = 1, catX = 0, winW = COMPACT.w; // catX = cat's left edge on screen, CSS px from the work area's left
@@ -55,7 +59,7 @@ const chip = catEl.querySelector<HTMLElement>('.chip')!; // part of the cat's ma
 let tasks: Task[] = [];
 let loadError = '';
 let snoozedUntil = 0;
-let mode: 'todo' | 'notes' | 'focus' = 'todo';
+let mode: 'todo' | 'notes' | 'focus' | 'jira' = 'todo';
 let gameMode = false;
 let focus: Focus = loadFocus();
 
@@ -150,7 +154,7 @@ listen<string[]>('claude', ({ payload }) => {
   if (applySignal(waiting, payload)) meow();
   claudeChanged();
 });
-listen<string>('claude-link', ({ payload }) => flash(payload, 6000)); // Menu › Link to Claude: how it went
+listen<string>('say', ({ payload }) => flash(payload, 6000)); // from Rust: how linking to Claude went, a PDF that won't open
 
 function refresh() {
   const now = new Date();
@@ -408,22 +412,78 @@ focusStop.addEventListener('click', () => {
   focusTick();
 });
 
-// ---- drop to save: text, a link or files dropped on the cat (or its bubble) become a note ----
+// ---- Jira: the open tickets assigned to you, asked for when you look at the tab and on Refresh, never in between ----
+
+let board: Board | null = null, jiraAskedAt = 0;
+
+// Without a login, the form to connect; otherwise the tickets, plus what went wrong if the last try failed.
+function renderJira(problem = '') {
+  const login = !board && !problem;
+  jiraLogin.hidden = !login;
+  jiraBar.hidden = login;
+  jiraSay.textContent = board ? jiraSpeech(board) : problem || 'Shall I keep an eye on your Jira tickets?';
+  jiraStatus.textContent = !board ? '' : problem || `Checked at ${new Date(jiraAskedAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+  renderTickets(jiraList, board?.tickets ?? [], (t) => invoke('open_link', { url: t.url }).catch(console.error));
+}
+async function askJira(ask: () => Promise<Board | null>) {
+  jiraSay.textContent = 'Asking Jira…';
+  try {
+    board = await ask();
+    jiraAskedAt = Date.now();
+    renderJira();
+  } catch (e) {
+    renderJira(String(e));
+    return false;
+  }
+  return true;
+}
+const loadJira = () => askJira(() => invoke<Board | null>('jira_tickets'));
+$('jira-refresh').addEventListener('click', loadJira);
+$('jira-get-token').addEventListener('click', () => {
+  invoke('open_link', { url: 'https://id.atlassian.com/manage-profile/security/api-tokens' }).catch(console.error);
+});
+jiraLogin.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const login = { site: jiraSite.value, email: jiraEmail.value, token: jiraToken.value };
+  const connect = $<HTMLButtonElement>('jira-connect');
+  connect.disabled = true;
+  if (await askJira(() => invoke<Board>('jira_connect', login))) {
+    jiraToken.value = '';
+    cat.cheer();
+  } else {
+    jiraLogin.hidden = false; // still there to put right
+    jiraBar.hidden = true;
+  }
+  connect.disabled = false;
+});
+$('jira-disconnect').addEventListener('click', async () => {
+  try {
+    await invoke('jira_disconnect');
+    jiraSite.value = board?.site ?? jiraSite.value;
+    jiraEmail.value = board?.email ?? jiraEmail.value;
+    board = null;
+    renderJira();
+  } catch (e) {
+    renderJira(String(e));
+  }
+});
+
+// ---- drop on the cat (or its bubble): a PDF opens for editing (pdfs.ts); text, a link or other files become a note ----
 
 let dragging = false;
 const intoField = (e: DragEvent) => e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement;
-function dragOver(on: boolean) {
+function dragOver(on: boolean, pdf = false) {
   if (on === dragging) return;
   dragging = on;
   cat.perk(on || waiting.size > 0);
-  if (on) flash("Drop it on me, I'll keep it as a note", 60_000);
+  if (on) flash(pdf ? "Drop it on me, I'll open it for you" : "Drop it on me, I'll keep it as a note", 60_000);
   else if (flashTimer) flash('', 0);
 }
 document.addEventListener('dragover', (e) => {
   if (intoField(e)) return; // dropping into a note or the to-do box works as normal
   e.preventDefault();
   e.dataTransfer!.dropEffect = 'copy';
-  dragOver(true);
+  dragOver(true, hasPdf(e.dataTransfer!));
 });
 document.addEventListener('dragleave', (e) => !e.relatedTarget && dragOver(false)); // left the window
 document.addEventListener('drop', async (e) => {
@@ -432,10 +492,14 @@ document.addEventListener('drop', async (e) => {
   cat.caught();
   dragOver(false);
   const dt = e.dataTransfer!;
+  if (hasPdf(dt)) {
+    openPdfs(dt);
+    cat.cheer();
+  }
   const text = dt.getData('text/plain').trim();
   const url = dt.getData('text/uri-list').split(/\r?\n/).find((l) => l && !l.startsWith('#'))?.trim();
   // Web views only get file names, not where the files are.
-  const files = [...dt.files].map((f) => f.name);
+  const files = [...dt.files].filter((f) => !isPdf(f)).map((f) => f.name);
   const body = [text, url && url !== text ? url : '', files.length ? `Files: ${files.join(', ')}` : '']
     .filter(Boolean).join('\n');
   if (!body) return;
@@ -497,10 +561,12 @@ function showMode(m: typeof mode) {
   todoView.hidden = m !== 'todo';
   notesView.hidden = m !== 'notes';
   focusView.hidden = m !== 'focus';
+  jiraView.hidden = m !== 'jira';
   tabTodo.setAttribute('aria-selected', String(m === 'todo'));
   tabNotes.setAttribute('aria-selected', String(m === 'notes'));
   tabFocus.setAttribute('aria-selected', String(m === 'focus'));
-  panel.classList.toggle('notes-mode', m === 'notes');
+  tabJira.setAttribute('aria-selected', String(m === 'jira'));
+  panel.classList.toggle('wide', m === 'notes' || m === 'jira');
   cat.setNotes(m === 'notes');
   if (m === 'notes') showNotesMenu();
   else {
@@ -508,6 +574,7 @@ function showMode(m: typeof mode) {
     flushNote();
   }
   if (m === 'focus') renderFocus();
+  if (m === 'jira' && Date.now() - jiraAskedAt > 120_000) loadJira();
   refresh();
   anchor(panel, 0.67);
   syncHits();
@@ -515,6 +582,7 @@ function showMode(m: typeof mode) {
 tabTodo.addEventListener('click', () => showMode('todo'));
 tabNotes.addEventListener('click', () => showMode('notes'));
 tabFocus.addEventListener('click', () => showMode('focus'));
+tabJira.addEventListener('click', () => showMode('jira'));
 
 // ---- opening and closing ----
 

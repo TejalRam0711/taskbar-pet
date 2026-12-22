@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "pdf",
+  "description": "PDF editor windows: the file name, and what asking about unsaved changes on closing needs",
+  "windows": ["pdf-*"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "core:window:allow-destroy", "core:window:allow-title"]
+}

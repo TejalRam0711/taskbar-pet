@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>PDF</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; font: 14px/1.4 "Segoe UI", system-ui, sans-serif; color: #2a2730; }
+      iframe { display: block; width: 100%; height: 100%; border: 0; }
+      #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); padding: 8px 16px; border: 2px solid #19181f; border-radius: 999px; background: #fff; font-weight: 600; box-shadow: 3px 4px 0 rgba(25, 24, 31, 0.22); }
+      dialog { width: 340px; padding: 18px 20px; border: 2px solid #19181f; border-radius: 18px; color: inherit; box-shadow: 3px 4px 0 rgba(25, 24, 31, 0.22); }
+      dialog::backdrop { background: rgba(25, 24, 31, 0.35); }
+      dialog p { margin: 0 0 16px; font-weight: 600; overflow-wrap: anywhere; }
+      dialog div { display: flex; justify-content: flex-end; gap: 8px; }
+      dialog button { padding: 6px 16px; border: 0; border-radius: 999px; font: 600 13px "Segoe UI", system-ui, sans-serif; background: #f1eff6; color: inherit; cursor: pointer; }
+      #save { background: #19181f; color: #fff; }
+      dialog button:focus-visible { outline: 2px solid #b8862e; outline-offset: 1px; }
+    </style>
+    <script type="module" src="/src/pdf.ts"></script>
+  </head>
+  <body>
+    <iframe id="viewer" title="PDF editor"></iframe>
+    <div id="toast" role="status" hidden></div>
+    <dialog id="unsaved" aria-labelledby="unsaved-text">
+      <p id="unsaved-text"></p>
+      <div>
+        <button id="cancel" type="button">Cancel</button>
+        <button id="discard" type="button">Don't save</button>
+        <button id="save" type="button" autofocus>Save</button>
+      </div>
+    </dialog>
+  </body>
+</html>

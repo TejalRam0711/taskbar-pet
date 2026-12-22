@@ -22,3 +22,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Mozilla's pdf.js viewer (scripts/get-pdfjs.ps1)
+public/pdfjs

@@ -13,6 +13,7 @@
         <button id="tab-todo" type="button" role="tab" aria-selected="true">To-dos</button>
         <button id="tab-notes" type="button" role="tab" aria-selected="false">Notes</button>
         <button id="tab-focus" type="button" role="tab" aria-selected="false">Focus</button>
+        <button id="tab-jira" type="button" role="tab" aria-selected="false">Jira</button>
       </div>
       <div id="todo-view" role="tabpanel" aria-labelledby="tab-todo">
         <p id="say"></p>
@@ -55,6 +56,25 @@
           <button id="focus-start" type="button">Start</button>
           <button id="focus-stop" type="button" hidden>Stop</button>
         </div>
+      </div>
+      <div id="jira-view" role="tabpanel" aria-labelledby="tab-jira" hidden>
+        <p id="jira-say" role="status"></p>
+        <ul id="jira-list" aria-label="Your open Jira tickets"></ul>
+        <div id="jira-bar">
+          <span id="jira-status"></span>
+          <button id="jira-refresh" type="button">Refresh</button>
+          <button id="jira-disconnect" type="button">Disconnect</button>
+        </div>
+        <form id="jira-login" hidden>
+          <label>Jira address <input id="jira-site" placeholder="yourcompany.atlassian.net" autocomplete="off" spellcheck="false" required /></label>
+          <label>Email <input id="jira-email" type="email" autocomplete="off" required /></label>
+          <label>API token <input id="jira-token" type="password" autocomplete="off" required /></label>
+          <p>For a read-only token: “Create API token with scopes”, then Jira, then <b>read:jira-work</b>.</p>
+          <div>
+            <button id="jira-get-token" type="button">Get a token</button>
+            <button id="jira-connect">Connect</button>
+          </div>
+        </form>
       </div>
     </section>
     <div id="cat" role="button" tabindex="0" aria-label="Wake the cat"></div>
