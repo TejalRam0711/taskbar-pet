@@ -27,9 +27,11 @@ It reads `Documents/Pet/pet-tasks.json` (format: `pet-tasks.example.json`).
 - Drop to save: drag text or a link over the cat and it gets up on tiptoe, grabbing at it; drop it and the cat
   hugs it to its chest, and it becomes a note. Files other than PDFs are saved by name only.
 - PDFs: drop one on the cat and it opens in an editor window: add text, highlight, draw, sign, add images and
-  comments, fill in forms, and delete, move, export or merge pages (the button at the top left). It can't rewrite
-  text that's already in the PDF. Save (or Ctrl+S) writes to the file you dropped, in one go, so a failed save
-  leaves it as it was; closing with unsaved changes asks first. The editor is Mozilla's pdf.js viewer (Apache-2.0),
+  comments, fill in forms, and delete, move, export or merge pages (the button at the top left). Edit text changes
+  what's already written, LaTeX PDFs included: click a line, retype it, Enter. It goes one line at a time (a paragraph
+  doesn't re-wrap), uses a similar font for letters the PDF's own font lacks, and can't change scans or text inside
+  figures. Save a copy and Export selected ask where to put the new file. Save (or Ctrl+S) writes to the file you dropped, in one go, so a failed save
+  leaves it as it was; closing with unsaved changes asks first. The editor is Mozilla's pdf.js viewer (Apache-2.0) with lopdf (MIT) for the text,
   fetched once with `powershell -ExecutionPolicy Bypass -File .\scripts\get-pdfjs.ps1` (checksum verified) and built
   into the pet; nothing leaves the laptop, and scripts inside a PDF don't run. An editor window can only read and
   write its own file. It uses more memory only while it's open.

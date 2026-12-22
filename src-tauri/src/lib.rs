@@ -1,4 +1,5 @@
 mod jira;
+mod pdf_text;
 
 use serde_json::{json, Value};
 use std::{
@@ -881,7 +882,7 @@ pub fn run() {
         .manage(Dictation::default())
         .manage(Pdfs::default())
         .invoke_handler(tauri::generate_handler![
-            set_hit_areas, walk_to, halt, drag, pet_menu, set_game_mode, set_stay, dictate, idle_ms, play_meow, read_pdf, save_pdf, open_link,
+            set_hit_areas, walk_to, halt, drag, pet_menu, set_game_mode, set_stay, dictate, idle_ms, play_meow, read_pdf, save_pdf, pdf_text::edit_pdf_text, open_link,
             jira::jira_tickets, jira::jira_connect, jira::jira_disconnect
         ])
         .setup(|app| {
